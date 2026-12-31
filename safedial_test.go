@@ -173,3 +173,107 @@ func TestHTTPClientBlocksLoopbackTarget(t *testing.T) {
 		t.Fatalf("expected ErrBlockedHost, got %v", err)
 	}
 }
+
+func TestWithBlockedCIDRs(t *testing.T) {
+	lookup := func(ctx context.Context, host string) ([]netip.Addr, error) {
+		switch host {
+		case "partner.example.com":
+			return []netip.Addr{netip.MustParseAddr("93.184.216.34")}, nil
+		case "mixed.example.com":
+			return []netip.Addr{
+				netip.MustParseAddr("1.1.1.1"),
+				netip.MustParseAddr("93.184.216.34"),
+			}, nil
+		case "v6.example.com":
+			return []netip.Addr{netip.MustParseAddr("2606:4700:4700::1111")}, nil
+		default:
+			return []netip.Addr{netip.MustParseAddr("1.1.1.1")}, nil
+		}
+	}
+
+	tests := []struct {
+		name    string
+		blocked []netip.Prefix
+		raw     string
+		wantErr bool
+	}{
+		{
+			name:    "dns answer inside a blocked range",
+			blocked: []netip.Prefix{netip.MustParsePrefix("93.184.216.0/24")},
+			raw:     "https://partner.example.com/hook",
+			wantErr: true,
+		},
+		{
+			name:    "one dns answer inside a blocked range poisons the rest",
+			blocked: []netip.Prefix{netip.MustParsePrefix("93.184.216.0/24")},
+			raw:     "https://mixed.example.com/hook",
+			wantErr: true,
+		},
+		{
+			name:    "literal ip inside a blocked range",
+			blocked: []netip.Prefix{netip.MustParsePrefix("93.184.216.0/24")},
+			raw:     "https://93.184.216.34/hook",
+			wantErr: true,
+		},
+		{
+			name:    "host bits in the prefix are masked",
+			blocked: []netip.Prefix{netip.MustParsePrefix("93.184.216.34/24")},
+			raw:     "https://93.184.216.35/hook",
+			wantErr: true,
+		},
+		{
+			name:    "ipv4-mapped prefix blocks the ipv4 range it names",
+			blocked: []netip.Prefix{netip.MustParsePrefix("::ffff:93.184.216.0/120")},
+			raw:     "https://partner.example.com/hook",
+			wantErr: true,
+		},
+		{
+			name:    "ipv6 dns answer inside a blocked range",
+			blocked: []netip.Prefix{netip.MustParsePrefix("2606:4700:4700::/48")},
+			raw:     "https://v6.example.com/hook",
+			wantErr: true,
+		},
+		{
+			name:    "address outside every blocked range still validates",
+			blocked: []netip.Prefix{netip.MustParsePrefix("93.184.216.0/24")},
+			raw:     "https://example.com/hook",
+			wantErr: false,
+		},
+		{
+			name:    "invalid prefix is ignored",
+			blocked: []netip.Prefix{{}},
+			raw:     "https://partner.example.com/hook",
+			wantErr: false,
+		},
+		{
+			name:    "no custom ranges keeps the default policy",
+			raw:     "https://partner.example.com/hook",
+			wantErr: false,
+		},
+	}
+
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			_, err := ValidateURLWithLookup(context.Background(), tc.raw, lookup, WithBlockedCIDRs(tc.blocked...))
+			if tc.wantErr && !errors.Is(err, ErrBlockedHost) {
+				t.Fatalf("expected ErrBlockedHost, got %v", err)
+			}
+			if !tc.wantErr && err != nil {
+				t.Fatalf("expected nil error, got %v", err)
+			}
+		})
+	}
+}
+
+func TestDialContextBlockedCIDRs(t *testing.T) {
+	lookup := func(ctx context.Context, host string) ([]netip.Addr, error) {
+		return []netip.Addr{netip.MustParseAddr("93.184.216.34")}, nil
+	}
+	d := New(WithLookup(lookup), WithBlockedCIDRs(netip.MustParsePrefix("93.184.216.0/24")))
+
+	for _, addr := range []string{"partner.example.com:443", "93.184.216.34:443"} {
+		if _, err := d.DialContext(context.Background(), "tcp", addr); !errors.Is(err, ErrBlockedHost) {
+			t.Fatalf("DialContext(%s): expected ErrBlockedHost, got %v", addr, err)
+		}
+	}
+}
