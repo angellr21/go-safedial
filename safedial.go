@@ -74,6 +74,7 @@ type Dialer struct {
 	dialTimeout     time.Duration
 	keepAlive       time.Duration
 	maxRedirects    int
+	blockedCIDRs    []netip.Prefix
 }
 
 // New constructs a Dialer with secure defaults:
@@ -136,6 +137,47 @@ func WithAllowedNetworks(networks ...string) Option {
 		}
 		d.allowedNetworks = m
 	}
+}
+
+// WithBlockedCIDRs adds caller-supplied CIDR ranges (for example a corporate
+// VPN range or an internal partner subnet) to the ranges the Dialer refuses,
+// on top of the built-in non-public ranges. A prefix with host bits set is
+// masked to its network address, an IPv4-mapped IPv6 prefix is treated as the
+// IPv4 range it names, and an invalid prefix is ignored. Calling it more
+// than once appends.
+func WithBlockedCIDRs(prefixes ...netip.Prefix) Option {
+	return func(d *Dialer) {
+		for _, prefix := range prefixes {
+			if normalized, ok := normalizePrefix(prefix); ok {
+				d.blockedCIDRs = append(d.blockedCIDRs, normalized)
+			}
+		}
+	}
+}
+
+func normalizePrefix(prefix netip.Prefix) (netip.Prefix, bool) {
+	if !prefix.IsValid() {
+		return netip.Prefix{}, false
+	}
+	if addr := prefix.Addr(); addr.Is4In6() {
+		if prefix.Bits() < 96 {
+			return netip.Prefix{}, false
+		}
+		prefix = netip.PrefixFrom(addr.Unmap(), prefix.Bits()-96)
+	}
+	return prefix.Masked(), true
+}
+
+// blockedByCustomCIDR reports the first caller-supplied range containing
+// addr, if any.
+func (d *Dialer) blockedByCustomCIDR(addr netip.Addr) (netip.Prefix, bool) {
+	addr = addr.Unmap()
+	for _, prefix := range d.blockedCIDRs {
+		if prefix.Contains(addr) {
+			return prefix, true
+		}
+	}
+	return netip.Prefix{}, false
 }
 
 // WithLookup sets a custom DNS lookup function (useful for deterministic tests).
@@ -250,6 +292,9 @@ func (d *Dialer) resolvePublicHost(ctx context.Context, host string) ([]netip.Ad
 		if !IsPublicAddr(literalIP) {
 			return nil, fmt.Errorf("%w: non-public IP %s", ErrBlockedHost, literalIP.String())
 		}
+		if prefix, blocked := d.blockedByCustomCIDR(literalIP); blocked {
+			return nil, fmt.Errorf("%w: IP %s is in blocked range %s", ErrBlockedHost, literalIP.Unmap().String(), prefix.String())
+		}
 		return []netip.Addr{literalIP.Unmap()}, nil
 	}
 
@@ -268,6 +313,9 @@ func (d *Dialer) resolvePublicHost(ctx context.Context, host string) ([]netip.Ad
 	for _, ip := range addrs {
 		if !IsPublicAddr(ip) {
 			return nil, fmt.Errorf("%w: %s resolved to non-public IP %s", ErrBlockedHost, cleanHost, ip.String())
+		}
+		if prefix, blocked := d.blockedByCustomCIDR(ip); blocked {
+			return nil, fmt.Errorf("%w: %s resolved to IP %s in blocked range %s", ErrBlockedHost, cleanHost, ip.Unmap().String(), prefix.String())
 		}
 		validIPs = append(validIPs, ip.Unmap())
 	}
@@ -312,12 +360,14 @@ func (d *Dialer) Client(timeout time.Duration) *http.Client {
 // ValidateURL normalizes and verifies that rawURL points to a public http(s) host
 // using the default resolver. Use Dialer.DialContext when actually performing the
 // connection so DNS resolution is pinned against TOCTOU rebinding.
-func ValidateURL(ctx context.Context, rawURL string) (string, error) {
-	return ValidateURLWithLookup(ctx, rawURL, defaultDialer.lookup)
+func ValidateURL(ctx context.Context, rawURL string, opts ...Option) (string, error) {
+	return ValidateURLWithLookup(ctx, rawURL, defaultDialer.lookup, opts...)
 }
 
 // ValidateURLWithLookup performs SSRF URL validation using a custom resolver.
-func ValidateURLWithLookup(ctx context.Context, rawURL string, lookup LookupFunc) (string, error) {
+// Options such as WithBlockedCIDRs apply to the validation exactly as they
+// would to a Dialer built with them.
+func ValidateURLWithLookup(ctx context.Context, rawURL string, lookup LookupFunc, opts ...Option) (string, error) {
 	clean := strings.TrimSpace(rawURL)
 	if clean == "" {
 		return "", fmt.Errorf("%w: empty url", ErrInvalidURL)
@@ -337,7 +387,7 @@ func ValidateURLWithLookup(ctx context.Context, rawURL string, lookup LookupFunc
 		return "", fmt.Errorf("%w: embedded credentials are not allowed", ErrInvalidURL)
 	}
 
-	d := New(WithLookup(lookup))
+	d := New(append([]Option{WithLookup(lookup)}, opts...)...)
 	if port := u.Port(); port != "" {
 		if _, ok := d.allowedPorts[port]; !ok {
 			return "", fmt.Errorf("%w: port %q not allowed", ErrBlockedHost, port)

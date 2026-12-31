@@ -70,6 +70,11 @@ dialer := safedial.New(
 httpClient := dialer.Client(15 * time.Second)
 ```
 
+To refuse extra ranges of your own (a corporate VPN, an internal partner
+subnet) on top of the built-in non-public ranges, pass them as
+`netip.Prefix` values: `safedial.WithBlockedCIDRs(netip.MustParsePrefix("93.184.216.0/24"))`.
+The same option can be passed to `ValidateURL` and `ValidateURLWithLookup`.
+
 ### 3. Loopback Egress Proxy for Headless Browsers (Playwright / Chromium)
 
 ```go
