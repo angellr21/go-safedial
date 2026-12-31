@@ -1,0 +1,5 @@
+# Binaries and coverage
+*.out
+*.test
+coverage.txt
+.DS_Store
