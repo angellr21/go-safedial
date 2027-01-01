@@ -58,6 +58,8 @@ func TestEgressProxyBlocksConnectTargets(t *testing.T) {
 		{name: "metadata_80", target: "169.254.169.254:80"},
 		{name: "smtp_port_25", target: "93.184.216.34:25"},
 		{name: "ipv6_loopback", target: "[::1]:443"},
+		{name: "ipv6_6to4_loopback", target: "[2002:7f00:1::]:443"},
+		{name: "ipv6_teredo", target: "[2001::1]:443"},
 	}
 
 	for _, tc := range cases {
@@ -90,5 +92,49 @@ func TestStartEgressProxyRejectsNonLoopbackBind(t *testing.T) {
 			_ = srv.Close()
 			t.Fatalf("expected non-loopback bind %q to fail", bad)
 		}
+	}
+}
+
+func TestStripHopByHopHeaders(t *testing.T) {
+	h := http.Header{}
+	h.Set("Connection", "Keep-Alive, X-Hop-Secret")
+	h.Set("Keep-Alive", "timeout=5")
+	h.Set("X-Hop-Secret", "drop-me")
+	h.Set("Proxy-Authorization", "Basic abc")
+	h.Set("Proxy-Connection", "keep-alive")
+	h.Set("Transfer-Encoding", "chunked")
+	h.Set("Upgrade", "websocket")
+	h.Set("Content-Type", "application/json")
+	h.Set("X-Keep-Me", "ok")
+
+	stripHopByHopHeaders(h)
+
+	for _, dropped := range []string{"Connection", "Keep-Alive", "X-Hop-Secret", "Proxy-Authorization", "Proxy-Connection", "Transfer-Encoding", "Upgrade"} {
+		if got := h.Get(dropped); got != "" {
+			t.Fatalf("expected hop-by-hop header %q to be stripped, got %q", dropped, got)
+		}
+	}
+	if h.Get("Content-Type") != "application/json" || h.Get("X-Keep-Me") != "ok" {
+		t.Fatalf("unexpectedly stripped end-to-end header: %v", h)
+	}
+}
+
+func TestIdleTimeoutConnExpires(t *testing.T) {
+	a, b := net.Pipe()
+	defer a.Close()
+	defer b.Close()
+
+	wrapped := &idleTimeoutConn{Conn: a, timeout: 40 * time.Millisecond}
+	buf := make([]byte, 8)
+	start := time.Now()
+	_, err := wrapped.Read(buf)
+	if err == nil {
+		t.Fatalf("expected read timeout error on idle pipe")
+	}
+	if ne, ok := err.(net.Error); !ok || !ne.Timeout() {
+		t.Fatalf("expected net.Error timeout, got %T: %v", err, err)
+	}
+	if time.Since(start) > time.Second {
+		t.Fatalf("idle read deadline took too long: %s", time.Since(start))
 	}
 }

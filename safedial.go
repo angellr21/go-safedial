@@ -46,16 +46,18 @@ var defaultBlockedSuffixes = []string{
 }
 
 var (
-	cgnatPrefix    = netip.MustParsePrefix("100.64.0.0/10")
-	nat64Prefix    = netip.MustParsePrefix("64:ff9b::/96")
-	nat64Local     = netip.MustParsePrefix("64:ff9b:1::/48")
-	ipv4Doc1       = netip.MustParsePrefix("192.0.0.0/24")
-	ipv4Doc2       = netip.MustParsePrefix("192.0.2.0/24")
-	ipv4Bench      = netip.MustParsePrefix("198.18.0.0/15")
-	ipv4Doc3       = netip.MustParsePrefix("198.51.100.0/24")
-	ipv4Doc4       = netip.MustParsePrefix("203.0.113.0/24")
-	ipv6Doc        = netip.MustParsePrefix("2001:db8::/32")
-	ipv6Discard    = netip.MustParsePrefix("100::/64")
+	cgnatPrefix   = netip.MustParsePrefix("100.64.0.0/10")
+	nat64Prefix   = netip.MustParsePrefix("64:ff9b::/96")
+	nat64Local    = netip.MustParsePrefix("64:ff9b:1::/48")
+	ipv4Doc1      = netip.MustParsePrefix("192.0.0.0/24")
+	ipv4Doc2      = netip.MustParsePrefix("192.0.2.0/24")
+	ipv4Bench     = netip.MustParsePrefix("198.18.0.0/15")
+	ipv4Doc3      = netip.MustParsePrefix("198.51.100.0/24")
+	ipv4Doc4      = netip.MustParsePrefix("203.0.113.0/24")
+	ipv6Doc       = netip.MustParsePrefix("2001:db8::/32")
+	ipv6Discard   = netip.MustParsePrefix("100::/64")
+	ipv6SixToFour = netip.MustParsePrefix("2002::/16") // RFC 3056 6to4 (embeds IPv4)
+	ipv6Teredo    = netip.MustParsePrefix("2001::/32") // RFC 4380 Teredo (embeds IPv4)
 )
 
 // LookupFunc resolves a hostname to IP addresses. Overridable via WithLookup for
@@ -402,9 +404,9 @@ func ValidateURLWithLookup(ctx context.Context, rawURL string, lookup LookupFunc
 
 // IsPublicAddr returns true only for globally routable unicast public IP addresses.
 // It rejects loopback, RFC1918 private, IPv4-mapped IPv6 private/loopback, CGNAT
-// (100.64.0.0/10), NAT64 (64:ff9b::/96, 64:ff9b:1::/48), link-local/cloud metadata
-// (169.254.0.0/16), multicast, unspecified, documentation, benchmarking, and
-// reserved >=240.0.0.0/4 space.
+// (100.64.0.0/10), NAT64 (64:ff9b::/96, 64:ff9b:1::/48), 6to4 (2002::/16), Teredo
+// (2001::/32), link-local/cloud metadata (169.254.0.0/16), multicast, unspecified,
+// documentation, discard, benchmarking, and reserved >=240.0.0.0/4 space.
 func IsPublicAddr(addr netip.Addr) bool {
 	addr = addr.Unmap()
 	if !addr.IsValid() || !addr.IsGlobalUnicast() {
@@ -415,7 +417,8 @@ func IsPublicAddr(addr netip.Addr) bool {
 		return false
 	}
 	if cgnatPrefix.Contains(addr) || nat64Prefix.Contains(addr) || nat64Local.Contains(addr) ||
-		ipv6Doc.Contains(addr) || ipv6Discard.Contains(addr) {
+		ipv6Doc.Contains(addr) || ipv6Discard.Contains(addr) ||
+		ipv6SixToFour.Contains(addr) || ipv6Teredo.Contains(addr) {
 		return false
 	}
 	if addr.Is4() {
