@@ -12,6 +12,8 @@ import (
 	"time"
 )
 
+const defaultConnectIdleTimeout = 2 * time.Minute
+
 var hopByHopHeaders = []string{
 	"Connection",
 	"Keep-Alive",
@@ -19,9 +21,54 @@ var hopByHopHeaders = []string{
 	"Proxy-Authorization",
 	"Proxy-Connection",
 	"Te",
+	"Trailer",
 	"Trailers",
 	"Transfer-Encoding",
 	"Upgrade",
+}
+
+// stripHopByHopHeaders removes RFC 9110 §7.6.1 hop-by-hop headers as well as any
+// additional header names explicitly listed in Connection.
+func stripHopByHopHeaders(h http.Header) {
+	if h == nil {
+		return
+	}
+	for _, connVal := range h.Values("Connection") {
+		for _, field := range strings.Split(connVal, ",") {
+			if name := strings.TrimSpace(field); name != "" {
+				h.Del(name)
+			}
+		}
+	}
+	for _, name := range hopByHopHeaders {
+		h.Del(name)
+	}
+}
+
+type idleTimeoutConn struct {
+	net.Conn
+	timeout time.Duration
+}
+
+func (c *idleTimeoutConn) Read(p []byte) (int, error) {
+	if c.timeout > 0 {
+		_ = c.Conn.SetReadDeadline(time.Now().Add(c.timeout))
+	}
+	return c.Conn.Read(p)
+}
+
+func (c *idleTimeoutConn) Write(p []byte) (int, error) {
+	if c.timeout > 0 {
+		_ = c.Conn.SetWriteDeadline(time.Now().Add(c.timeout))
+	}
+	return c.Conn.Write(p)
+}
+
+func (c *idleTimeoutConn) CloseWrite() error {
+	if cw, ok := c.Conn.(interface{ CloseWrite() error }); ok {
+		return cw.CloseWrite()
+	}
+	return nil
 }
 
 // NewEgressProxy builds an HTTP + HTTPS CONNECT proxy http.Handler backed by an
@@ -45,9 +92,7 @@ func NewEgressProxy(opts ...Option) http.Handler {
 
 		outReq := r.Clone(r.Context())
 		outReq.RequestURI = ""
-		for _, h := range hopByHopHeaders {
-			outReq.Header.Del(h)
-		}
+		stripHopByHopHeaders(outReq.Header)
 
 		resp, err := transport.RoundTrip(outReq)
 		if err != nil {
@@ -60,6 +105,7 @@ func NewEgressProxy(opts ...Option) http.Handler {
 		}
 		defer resp.Body.Close()
 
+		stripHopByHopHeaders(resp.Header)
 		for k, vals := range resp.Header {
 			for _, v := range vals {
 				w.Header().Add(k, v)
@@ -104,17 +150,18 @@ func handleConnectTunnel(w http.ResponseWriter, r *http.Request, d *Dialer) {
 		return
 	}
 
+	up := &idleTimeoutConn{Conn: upstream, timeout: defaultConnectIdleTimeout}
+	cl := &idleTimeoutConn{Conn: clientConn, timeout: defaultConnectIdleTimeout}
+
 	var wg sync.WaitGroup
 	wg.Add(2)
-	pipe := func(dst, src net.Conn) {
+	pipe := func(dst, src *idleTimeoutConn) {
 		defer wg.Done()
 		_, _ = io.Copy(dst, src)
-		if cw, ok := dst.(interface{ CloseWrite() error }); ok {
-			_ = cw.CloseWrite()
-		}
+		_ = dst.CloseWrite()
 	}
-	go pipe(upstream, clientConn)
-	go pipe(clientConn, upstream)
+	go pipe(up, cl)
+	go pipe(cl, up)
 
 	wg.Wait()
 	_ = upstream.Close()

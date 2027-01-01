@@ -48,6 +48,9 @@ func TestIsPublicAddr(t *testing.T) {
 		{"64:ff9b:1::10.0.0.1", false},
 		{"2001:db8::1", false},
 		{"100::1", false},
+		{"2002:7f00:1::", false},
+		{"2002:a9fe:a9fe::", false},
+		{"2001:0000:4136:e378::1", false},
 	}
 
 	for _, tc := range tests {
@@ -92,6 +95,8 @@ func TestValidateURLWithLookup(t *testing.T) {
 		{name: "blocks ipv4-mapped ipv6 loopback", raw: "http://[::ffff:127.0.0.1]/", wantErr: ErrBlockedHost},
 		{name: "blocks cgnat", raw: "http://100.64.0.1/", wantErr: ErrBlockedHost},
 		{name: "blocks nat64", raw: "http://[64:ff9b::127.0.0.1]/", wantErr: ErrBlockedHost},
+		{name: "blocks 6to4 loopback", raw: "http://[2002:7f00:1::]/", wantErr: ErrBlockedHost},
+		{name: "blocks teredo", raw: "http://[2001::1]/", wantErr: ErrBlockedHost},
 		{name: "blocks unspecified", raw: "http://0.0.0.0/", wantErr: ErrBlockedHost},
 		{name: "blocks aws metadata", raw: "http://169.254.169.254/latest/meta-data", wantErr: ErrBlockedHost},
 		{name: "blocks gcp metadata", raw: "http://metadata.google.internal/", wantErr: ErrBlockedHost},

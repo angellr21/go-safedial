@@ -102,10 +102,12 @@ See runnable examples in [`examples/http_client`](examples/http_client/main.go) 
 | IPv4-mapped IPv6 (`::ffff:127.0.0.1`, `::ffff:10.0.0.1`) | Unmapped & blocked (`ErrBlockedHost`) |
 | Cloud metadata (`169.254.169.254`, `metadata.google.internal`) | Blocked (`ErrBlockedHost`) |
 | CGNAT (`100.64.0.0/10`) & NAT64 (`64:ff9b::/96`, `64:ff9b:1::/48`) | Blocked (`ErrBlockedHost`) |
+| 6to4 (`2002::/16`) & Teredo (`2001::/32`) | Blocked (`ErrBlockedHost`) |
 | Mixed public + private DNS A/AAAA response | Entire dial rejected (`ErrBlockedHost`) |
 | Non-HTTP(S) schemes (`file://`, `gopher://`) & `user:pass@host` | Blocked (`ErrInvalidURL`) |
 | Non-allowed ports (`:22`, `:25`, `:6379`) & `udp` | Blocked (`ErrBlockedHost`) |
 | Accidental `0.0.0.0` proxy bind | Rejected by `StartEgressProxy` |
+| Hop-by-hop headers & hung `CONNECT` tunnels | Stripped per RFC 9110 §7.6.1; 2m idle deadline + `CloseWrite` |
 
 ---
 
